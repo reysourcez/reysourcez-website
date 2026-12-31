@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<!-- GroceryLister app v0.2 (2026-12-30). Data lives in this browser only. -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GroceryLister v0.2</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@700&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css?v=19">
+<style>
+main{max-width:640px;margin:auto;padding:16px}
+section{background:#fff;border:1px solid #d8dcd3;border-radius:8px;padding:14px;margin-bottom:14px}
+h2{font-size:1.1rem}
+#bal{font:700 2.6rem Fraunces,serif;margin:0}
+#bal.neg,#msg{color:#b03024}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;align-items:center}
+input,select{font:inherit;font-size:16px;padding:8px;border:1px solid #c5cbc0;border-radius:6px;min-width:0}
+.grow{flex:1 1 140px}.num{width:84px}
+button,.pick{font:inherit;padding:8px 12px;border:1px solid #1f6f5c;border-radius:6px;background:#fff;color:#1f6f5c;cursor:pointer}
+.main{background:#1f6f5c;color:#fff}
+.line{display:flex;gap:8px;align-items:center;border-bottom:1px dotted #aab2a6;padding:6px 0}
+.line span:first-child{flex:1;overflow-wrap:anywhere}
+.done span:first-child{text-decoration:line-through;color:#777}
+h3{font-size:.95rem;margin:14px 0 2px;display:flex;justify-content:space-between}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<p><a href="index.html">Reysourcez Enterprise</a></p>
+<h1>GroceryLister <small title="v0.2, 2026-12-30">v0.2</small></h1>
+
+<section>
+ <div>Money left</div><p id="bal">RM 0.00</p>
+ <div id="sum"></div>
+ <div class="row"><input id="fund" class="grow" type="number" step="0.01" inputmode="decimal" placeholder="Add money (RM)"><button id="addFund">Add money</button></div>
+</section>
+
+<section>
+ <h2>Record a purchase</h2>
+ <div class="row"><select id="mode" class="grow" aria-label="How photos are read"><option value="private">Private: read on this phone</option><option value="smart">Smart: send photo to Gemini</option></select></div>
+ <div class="row">
+  <label class="pick main">Take photo<input type="file" accept="image/*" capture="environment" hidden class="photo"></label>
+  <label class="pick">From gallery<input type="file" accept="image/*" hidden class="photo"></label>
+  <button id="manual">Type it in</button>
+  <button id="retry" hidden>Read last photo again</button>
+ </div>
+ <div id="msg" role="status"></div>
+ <details id="rawbox" hidden><summary>What the phone read (not saved)</summary><pre id="raw" style="white-space:pre-wrap"></pre></details>
+ <div id="review" hidden>
+  <p>Check each line. “Paid” is the total for that line.</p>
+  <div id="rows"></div>
+  <div id="check"></div>
+  <div class="row"><button id="save" class="main">Subtract from money</button><button id="more">Add line</button><button id="sortDraft">Sort categories (sends item names only)</button><button id="drop">Discard</button></div>
+ </div>
+</section>
+
+<section>
+ <h2>To buy</h2>
+ <div class="row"><input id="ln" class="grow" placeholder="Item name"><input id="lq" class="num" placeholder="Qty"><button id="addList">Add to list</button></div>
+ <div id="list"></div>
+</section>
+
+<section><h2>Bought</h2><div class="row"><button id="sortAll">Sort categories (sends item names only)</button></div><div id="bought"></div></section>
+
+<section>
+ <details><summary>Settings, backup and log</summary>
+  <div class="row"><input id="url" class="grow" type="url" placeholder="Reader address (Worker URL)"></div>
+  <div class="row"><button id="backup">Download backup</button><label class="pick">Restore backup<input id="restore" type="file" accept=".json" hidden></label></div>
+  <pre id="log" style="white-space:pre-wrap"></pre>
+ </details>
+</section>
+</main>
+
+<script>
+(() => {
+'use strict';
+const KEY = 'grocerylister', PIC = 'grocerylister-photo';
+const CATS = ['Spices & seasoning','Raw meat & seafood','Vegetables & fruit','Dry goods','Dairy & eggs','Drinks','Packaging & supplies','Other'];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const rm = sen => (sen < 0 ? '-' : '') + 'RM ' + (Math.abs(sen) / 100).toFixed(2);
+const sen = v => Math.round((parseFloat(v) || 0) * 100);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const fresh = () => ({ funds: [], items: [], list: [], draft: null, url: '', mode: 'private' });
+const logs = [];
+const log = m => { logs.push(new Date().toLocaleTimeString() + ' ' + m); $('log').textContent = logs.slice(-30).join('\n'); };
+const say = m => { $('msg').textContent = m || ''; };
+let S = fresh(), locked = false, busy = false;
+
+try { const raw = localStorage.getItem(KEY); if (raw) S = Object.assign(fresh(), JSON.parse(raw)); }
+catch (e) { locked = true; say('Saved data could not be read, so nothing will be overwritten. Restore a backup.'); log(e.message); }
+
+function save() {
+  if (locked) return;
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { say('NOT SAVED: browser storage is full or blocked. Download a backup now.'); log(e.message); }
+}
+const commit = () => { save(); render(); };
+
+function render() {
+  const inSen = S.funds.reduce((a, f) => a + f.sen, 0), out = S.items.reduce((a, i) => a + i.sen, 0);
+  $('bal').textContent = rm(inSen - out);
+  $('bal').className = inSen < out ? 'neg' : '';
+  $('sum').textContent = `Added ${rm(inSen)}, spent ${rm(out)}`;
+  $('url').value = S.url;
+  $('mode').value = S.mode;
+  $('list').innerHTML = S.list.map(l => `<div class="line ${l.done ? 'done' : ''}"><span>${esc(l.name)} ${l.qty ? '× ' + esc(l.qty) : ''}</span>${l.done ? '' : `<button data-a="buy" data-id="${l.id}">Bought</button>`}<button data-a="unlist" data-id="${l.id}" aria-label="Remove">×</button></div>`).join('') || 'Nothing on the list yet.';
+  $('bought').innerHTML = CATS.map(c => {
+    const g = S.items.filter(i => i.cat === c);
+    return g.length ? `<h3><span>${esc(c)}</span><span>${rm(g.reduce((a, i) => a + i.sen, 0))}</span></h3>` + g.map(i => `<div class="line"><span>${esc(i.name)} × ${esc(i.qty)}<br><small>${new Date(i.at).toLocaleDateString('en-MY')}</small></span><span>${rm(i.sen)}</span><button data-a="edit" data-id="${i.id}">Edit</button><button data-a="del" data-id="${i.id}" aria-label="Delete">×</button></div>`).join('') : '';
+  }).join('') || 'No purchases yet.';
+  drawDraft();
+  $('retry').hidden = busy || !localStorage.getItem(PIC);
+}
+
+function drawDraft() {
+  const d = S.draft;
+  $('review').hidden = !d;
+  if (!d) return;
+  $('rows').innerHTML = d.rows.map((r, n) => `<div class="row" data-n="${n}"><input class="grow" data-k="name" value="${esc(r.name)}" placeholder="Item"><input class="num" data-k="qty" type="number" step="any" value="${esc(r.qty)}" aria-label="Quantity"><input class="num" data-k="paid" type="number" step="0.01" value="${r.sen ? (r.sen / 100).toFixed(2) : ''}" placeholder="Paid RM"><select data-k="cat">${CATS.map(c => `<option${c === r.cat ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select><button data-a="cut" aria-label="Remove line">×</button></div>`).join('');
+  checkTotal();
+}
+function checkTotal() {
+  const d = S.draft, t = d.rows.reduce((a, r) => a + r.sen, 0);
+  $('check').textContent = `Lines total ${rm(t)}` + (d.total && d.total !== t ? `. Receipt says ${rm(d.total)}: check for a missed or misread line.` : '');
+}
+const blank = o => Object.assign({ name: '', qty: 1, sen: 0, cat: 'Other' }, o);
+function addRows(rows, extra) {
+  S.draft = S.draft || { kind: 'hand', total: 0, rows: [] };
+  Object.assign(S.draft, extra);
+  S.draft.rows.push(...rows);
+  commit();
+  $('review').scrollIntoView({ behavior: 'smooth' });
+}
+
+function shrink(file) {
+  return new Promise((ok, no) => {
+    const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, 2400 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = img.width * k; c.height = img.height * k;
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(u); ok(c.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = () => no(new Error('That picture could not be opened.'));
+    img.src = u;
+  });
+}
+
+function read(data) { return S.mode === 'private' ? readPrivate(data) : readSmart(data); }
+async function readSmart(data) {
+  if (busy) return;
+  if (!S.url) return say('Add the reader address under Settings first. Your photo is kept.');
+  busy = true; render(); say('Reading the photo… keep this screen open.');
+  try {
+    const res = await fetch(S.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: data.split(',')[1] }) });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.error || 'Error ' + res.status);
+    if (!j.items?.length) throw new Error('No items or prices found. Try a closer, sharper photo.');
+    localStorage.removeItem(PIC);
+    say('');
+    const rows = j.items.map(i => blank({ name: i.name, qty: i.qty || 1, sen: sen(i.paid), cat: CATS.includes(i.category) ? i.category : 'Other' }));
+    addRows(rows, { kind: j.kind, total: j.kind === 'receipt' ? (S.draft?.total || 0) + sen(j.receipt_total) : (S.draft?.total || 0) });
+  } catch (e) { say(e.message + ' Tap “Read last photo again” to retry.'); log(e.message); }
+  busy = false; $('retry').hidden = !localStorage.getItem(PIC);
+}
+
+// private reading: photo stays on this phone
+const TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
+const WORDS = [
+  [0, /serbuk|rempah|lada|kunyit|ketumbar|jintan|garam|sos|kicap|belacan|spice|pepper|salt|sauce/i],
+  [1, /ayam|daging|ikan|udang|sotong|kambing|chicken|beef|fish|prawn|mutton/i],
+  [2, /bawang|sayur|cili|kangkung|tomato|halia|limau|timun|kobis|carrot|lobak|kentang|onion|potato|buah/i],
+  [4, /susu|telur|keju|mentega|milk|egg|cheese|butter/i],
+  [3, /beras|tepung|gula|minyak|mee|bihun|roti|rice|flour|sugar|oil|noodle|bread/i],
+  [5, /kopi|teh\b|milo|jus\b|juice|drink|mineral/i],
+  [6, /plastik|bekas|kotak|tisu|straw|sabun|tissue|box/i],
+];
+const guess = n => CATS[(WORDS.find(w => w[1].test(n)) || [7])[0]];
+const PRICE = /(-)?\s*(?:RM\s*)?(\d{1,5}\s?[.,]\s?\d{2})\s*(-)?\s*(?:[A-Z]{1,2}|\*)?$/i;
+const SKIP = /\b(sub ?-?total|total|jumlah|cash|tunai|change|baki|balance|visa|master ?card|debit|credit|card|e-?wallet|duitnow|tng|tender|member|tel|invoice|receipt|resit|cashier|juruwang|savings?|jimat)\b/i;
+
+function parseText(text) {
+  let rows = [], total = 0, prev = '';
+  for (const line of text.split('\n').map(s => s.trim()).filter(Boolean)) {
+    const m = line.match(PRICE);
+    let paid = m ? sen(m[2].replace(/\s/g, '').replace(',', '.')) : 0;
+    if (/\b(total|jumlah)\b/i.test(line) && !/sub|sav|item|qty|disc|tax|sst|gst|cukai|jimat/i.test(line)) { total = paid || total; prev = ''; continue; }
+    if (SKIP.test(line)) { prev = ''; continue; }
+    if (!m) { prev = line; continue; }
+    if (m[1] || m[3] || /disc|diskaun|rebate/i.test(line)) paid = -paid;
+    let name = line.slice(0, m.index).trim(), qty = 1;
+    const q = name.match(/(\d+(?:\.\d+)?)\s*(?:kg|g|pcs?|unit)?\s*[x×@*]\s*(?:RM\s*)?\d+[.,]\d{2}/i) || name.match(/^(\d{1,2})\s*[x×]\s/i);
+    if (q) { qty = +q[1]; name = name.replace(q[0], ''); }
+    name = name.replace(/^\d{6,}\s*/, '').replace(/(?:RM\s*)?\d+[.,]\d{2}\s*$/i, '').trim();
+    if (!/[a-z]{2}/i.test(name)) name = prev.replace(/^\d{6,}\s*/, '');
+    prev = '';
+    rows.push(blank({ name, qty, sen: paid, cat: guess(name) }));
+  }
+  // drop a tax summary that is already inside the prices
+  const rest = rows.filter(r => !/\b(sst|gst|tax|cukai)\b/i.test(r.name));
+  if (total && rest.reduce((a, r) => a + r.sen, 0) === total) rows = rest;
+  return { rows, total, kind: total || rows.length > 2 ? 'receipt' : 'tag' };
+}
+
+function loadTess() {
+  return window.Tesseract ? Promise.resolve() : new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = TESS; s.onload = ok;
+    s.onerror = () => { s.remove(); no(new Error('Could not download the reader. Check your internet.')); };
+    document.head.appendChild(s);
+  });
+}
+
+async function readPrivate(data) {
+  if (busy) return;
+  busy = true; render(); say('Reading on this phone… the first time also downloads the reader. Keep this screen open.');
+  let w;
+  try {
+    await loadTess();
+    w = await Tesseract.createWorker(['eng', 'msa'], 1);
+    await w.setParameters({ tessedit_pageseg_mode: '4', preserve_interword_spaces: '1' });
+    const text = (await w.recognize(data)).data.text;
+    $('raw').textContent = text; $('rawbox').hidden = false;
+    const p = parseText(text);
+    localStorage.removeItem(PIC);
+    say(p.rows.length ? 'Check every line against your receipt and fix anything that looks off.' : 'No prices found. Type the line in, using what was read as a guide.');
+    addRows(p.rows.length ? p.rows : [blank()], { kind: p.kind, total: (S.draft?.total || 0) + p.total });
+  } catch (e) { say('Could not read on this phone. Tap “Read last photo again” or type it in.'); log(String(e.message || e)); }
+  finally { if (w) await w.terminate(); busy = false; $('retry').hidden = !localStorage.getItem(PIC); }
+}
+
+// only item names leave the phone
+async function sortCats(list) {
+  const rows = [...list];
+  if (!rows.length) return say('There are no items to sort.');
+  if (!S.url) return say('Add the reader address under Settings first.');
+  say('Sending item names only…');
+  try {
+    const res = await fetch(S.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ names: rows.map(r => r.name.replace(/\d{4,}/g, '').slice(0, 60)) }) });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.error || 'Error ' + res.status);
+    j.categories.forEach((c, i) => { if (rows[i] && CATS.includes(c)) rows[i].cat = c; });
+    commit(); say('Categories sorted. Change any that look wrong.');
+  } catch (e) { say(e.message); log(e.message); }
+}
+$('sortDraft').onclick = () => sortCats(S.draft.rows);
+$('sortAll').onclick = () => sortCats(S.items);
+$('mode').onchange = () => { S.mode = $('mode').value; commit(); };
+
+document.querySelectorAll('.photo').forEach(el => el.onchange = async () => {
+  const f = el.files[0]; el.value = '';
+  if (!f) return;
+  try {
+    const data = await shrink(f);
+    try { localStorage.setItem(PIC, data); } catch (e) { log('Photo not kept: ' + e.message); }
+    read(data);
+  } catch (e) { say(e.message); }
+});
+$('retry').onclick = () => read(localStorage.getItem(PIC));
+$('manual').onclick = $('more').onclick = () => addRows([blank()]);
+$('drop').onclick = () => { if (confirm('Discard these lines?')) { S.draft = null; commit(); } };
+
+$('rows').addEventListener('input', e => {
+  const k = e.target.dataset.k, r = S.draft.rows[e.target.closest('[data-n]').dataset.n];
+  if (k === 'paid') r.sen = sen(e.target.value);
+  else if (k === 'qty') {
+    const q = parseFloat(e.target.value);
+    // price tag: paid follows quantity
+    if (S.draft.kind === 'tag' && q > 0) {
+      r.each = r.each || r.sen / (r.qty || 1); r.sen = Math.round(r.each * q);
+      e.target.parentNode.querySelector('[data-k=paid]').value = (r.sen / 100).toFixed(2);
+    }
+    r.qty = q > 0 ? q : r.qty;
+  } else r[k] = e.target.value;
+  save(); checkTotal();
+});
+
+$('save').onclick = () => {
+  const rows = S.draft.rows.filter(r => r.name.trim());
+  if (!rows.length) return say('Give at least one line a name.');
+  if (rows.some(r => !r.sen) && !confirm('Some lines have no price. Save anyway?')) return;
+  rows.forEach(r => {
+    S.items.push({ id: uid(), name: r.name.trim(), qty: r.qty, sen: r.sen, cat: r.cat, at: r.at || Date.now() });
+    const n = r.name.toLowerCase();
+    const hit = S.list.find(l => !l.done && (l.id === r.listId || n.includes(l.name.toLowerCase())));
+    if (hit) hit.done = true;
+  });
+  S.draft = null; say(''); commit();
+};
+
+$('addFund').onclick = () => { const v = sen($('fund').value); if (!v) return; S.funds.push({ sen: v, at: Date.now() }); $('fund').value = ''; commit(); };
+$('addList').onclick = () => { const name = $('ln').value.trim(); if (!name) return; S.list.push({ id: uid(), name, qty: $('lq').value.trim(), done: false }); $('ln').value = $('lq').value = ''; commit(); };
+$('url').onchange = () => { S.url = $('url').value.trim(); commit(); };
+
+document.body.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]');
+  if (!b) return;
+  const { a, id } = b.dataset;
+  if (a === 'cut') { S.draft.rows.splice(b.parentNode.dataset.n, 1); commit(); }
+  if (a === 'buy') { const l = S.list.find(x => x.id === id); addRows([blank({ name: l.name, qty: parseFloat(l.qty) || 1, listId: id })]); }
+  if (a === 'unlist') { S.list = S.list.filter(x => x.id !== id); commit(); }
+  if (a === 'del' && confirm('Delete this purchase? The money goes back.')) { S.items = S.items.filter(x => x.id !== id); commit(); }
+  if (a === 'edit') { const i = S.items.find(x => x.id === id); S.items = S.items.filter(x => x !== i); addRows([blank(i)]); }
+});
+
+$('backup').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' }));
+  a.download = 'GroceryLister-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.click();
+};
+$('restore').onchange = async e => {
+  try {
+    const d = JSON.parse(await e.target.files[0].text());
+    if (![d.funds, d.items, d.list].every(Array.isArray)) throw new Error('Not a GroceryLister backup.');
+    if (!confirm('Replace everything here with this backup?')) return;
+    S = Object.assign(fresh(), d); locked = false; say(''); commit();
+  } catch (err) { say(err.message); }
+  e.target.value = '';
+};
+
+// other open tab saved: reload its data
+addEventListener('storage', e => { if (e.key === KEY && e.newValue) { S = JSON.parse(e.newValue); render(); } });
+navigator.storage?.persist?.();
+render();
+})();
+</script>
+</body>
+</html>
