@@ -43,6 +43,7 @@ const RZ_NAV_PAGES = [
   { href: 'qr-creator.html', label: 'QR Creator' },
   { href: 'iso-ms-architect.html', label: 'ISO Management System' },
    { href: 'ScanToDoc_v0.4.html', label: 'Scan to Document' },
+   {href: 'GroceryLister-app-v0.2.html', label: 'GroceryLister' },
     // Add a new tool here — one line, this file only.
 ];
 
